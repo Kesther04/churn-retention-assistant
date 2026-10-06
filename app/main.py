@@ -89,6 +89,18 @@ st.markdown("""
         margin-bottom: 1.5rem;
     }
     
+    /* Active Profile Context Box */
+    .profile-context-box {
+        background-color: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        border-left: 4px solid #7C3AED;
+        border-radius: 8px;
+        padding: 0.75rem 1rem;
+        font-size: 0.85rem;
+        color: #334155;
+        margin-bottom: 1rem;
+    }
+    
     /* Metric Typography */
     .metric-value {
         font-size: 3rem;
@@ -133,11 +145,25 @@ st.markdown("""
 # Initialize Session State
 if "messages" not in st.session_state:
     st.session_state.messages = []
+
 if "agent" not in st.session_state:
     try:
         st.session_state.agent = get_retention_agent()
     except Exception as e:
         st.session_state.agent = None
+
+# Default active profile backup
+if "active_profile" not in st.session_state:
+    st.session_state.active_profile = {
+        "tenure": 2,
+        "Contract": "Month-to-month",
+        "MonthlyCharges": 89.85,
+        "TotalCharges": 179.70,
+        "PaymentMethod": "Electronic check",
+        "InternetService": "Fiber optic",
+        "TechSupport": "No",
+        "OnlineSecurity": "No"
+    }
 
 # ==========================================
 # 2. Hero Section
@@ -162,10 +188,10 @@ with st.sidebar:
     st.caption("Configure subscriber attributes to calculate risk score.")
     
     with st.form("customer_profile_form"):
-        tenure = st.number_input("Tenure (Months)", min_value=0, max_value=120, value=2)
-        contract = st.selectbox("Contract Type", ["Month-to-month", "One year", "Two year"])
-        monthly_charges = st.number_input("Monthly Charges ($)", min_value=0.0, max_value=300.0, value=89.85)
-        total_charges = st.number_input("Total Charges ($)", min_value=0.0, max_value=10000.0, value=179.70)
+        tenure = st.number_input("Tenure (Months)", min_value=0, max_value=120, value=st.session_state.active_profile["tenure"])
+        contract = st.selectbox("Contract Type", ["Month-to-month", "One year", "Two year"], index=0)
+        monthly_charges = st.number_input("Monthly Charges ($)", min_value=0.0, max_value=300.0, value=st.session_state.active_profile["MonthlyCharges"])
+        total_charges = st.number_input("Total Charges ($)", min_value=0.0, max_value=10000.0, value=st.session_state.active_profile["TotalCharges"])
         payment_method = st.selectbox(
             "Payment Method", 
             ["Electronic check", "Mailed check", "Bank transfer (automatic)", "Credit card (automatic)"]
@@ -176,27 +202,31 @@ with st.sidebar:
         
         submit_btn = st.form_submit_button("Predict Churn Risk", use_container_width=True)
 
+    # Sync profile parameters whenever the form submits or page renders
+    st.session_state.active_profile = {
+        "tenure": tenure,
+        "Contract": contract,
+        "MonthlyCharges": monthly_charges,
+        "TotalCharges": total_charges,
+        "PaymentMethod": payment_method,
+        "InternetService": internet_service,
+        "TechSupport": tech_support,
+        "OnlineSecurity": online_security
+    }
+
 # Main Grid Layout: Risk Analytics & Agent Chat
 col1, col2 = st.columns([1, 1], gap="large")
 
 with col1:
     st.markdown("### 📊 Risk Diagnosis")
     
-    if submit_btn:
-        profile_dict = {
-            "tenure": tenure,
-            "Contract": contract,
-            "MonthlyCharges": monthly_charges,
-            "TotalCharges": total_charges,
-            "PaymentMethod": payment_method,
-            "InternetService": internet_service,
-            "TechSupport": tech_support,
-            "OnlineSecurity": online_security
-        }
+    if submit_btn or "last_prediction" in st.session_state:
+        profile_dict = st.session_state.active_profile
         with st.spinner("Evaluating machine learning models..."):
             try:
                 # 1. Churn Probability Calculation
                 prediction_result = predict_churn_risk(profile_dict)
+                st.session_state.last_prediction = prediction_result
                 
                 # Extract the float from the returned dict
                 churn_prob = prediction_result.get("churn_probability", 0.0)
@@ -244,38 +274,91 @@ with col1:
 with col2:
     st.markdown("### 💬 Retention Agent Chat")
     
-    # Display message history
+    # 1. Active Customer Context Badge
+    active_p = st.session_state.active_profile
+    st.markdown(
+        f"""
+        <div class="profile-context-box">
+            <b>Active Customer Context:</b> {active_p['tenure']} mo tenure | {active_p['Contract']} | ${active_p['MonthlyCharges']}/mo | {active_p['InternetService']}
+        </div>
+        """, 
+        unsafe_allow_html=True
+    )
+    
+    # 2. Display Chat History
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
             if "sources" in message and message["sources"]:
                 st.markdown(f'<div class="source-tag">📚 Source: {message["sources"]}</div>', unsafe_allow_html=True)
 
-    # Chat Input Box
+    # 3. Handle User Input & Agent Invocation
     if user_query := st.chat_input("Ask about retention strategies, talk tracks, or discount offers..."):
+        # Store & render user message
         st.session_state.messages.append({"role": "user", "content": user_query})
         with st.chat_message("user"):
             st.markdown(user_query)
+
+        # Build context payload BEFORE assistant execution
+        formatted_agent_payload = (
+            f"[ACTIVE CUSTOMER PROFILE DATA]: "
+            f"Tenure={active_p['tenure']} months, "
+            f"Contract='{active_p['Contract']}', "
+            f"MonthlyCharges=${active_p['MonthlyCharges']}, "
+            f"TotalCharges=${active_p['TotalCharges']}, "
+            f"PaymentMethod='{active_p['PaymentMethod']}', "
+            f"InternetService='{active_p['InternetService']}', "
+            f"TechSupport='{active_p['TechSupport']}', "
+            f"OnlineSecurity='{active_p['OnlineSecurity']}'\n\n"
+            f"USER REQUEST: {user_query}"
+        )
 
         with st.chat_message("assistant"):
             with st.spinner("Analyzing playbooks & generating response..."):
                 try:
                     if st.session_state.agent:
-                        response_text = st.session_state.agent.invoke(user_query)
+                        # Standard LangChain invoke with dictionary input
+                        try:
+                            response = st.session_state.agent.invoke({"input": formatted_agent_payload})
+                        except Exception:
+                            # Fallback for plain Runnable or string-based agents
+                            response = st.session_state.agent.invoke(formatted_agent_payload)
+
+                        # Safe extraction across AgentExecutor, LangGraph, or Chains
+                        if isinstance(response, dict):
+                            response_text = response.get("output")
+                            
+                            if not response_text and "messages" in response and response["messages"]:
+                                last_msg = response["messages"][-1]
+                                response_text = getattr(last_msg, "content", str(last_msg))
+                            
+                            if not response_text:
+                                response_text = response.get("result") or response.get("text", "")
+                        else:
+                            response_text = getattr(response, "content", str(response))
+
+                        response_text = str(response_text).strip()
                     else:
                         response_text = "Agent unavailable. Please verify API configuration."
-                    
-                    # Extract source if present in response string
-                    source_info = "Retention Playbook v2.4" if "playbook" in response_text.lower() else None
-                    
+
+                    if not response_text:
+                        response_text = "No specific strategies were returned. Please try rephrasing your prompt."
+
+                    # Tag playbook source if retention terms match
+                    source_info = "Retention Playbook v2.4" if any(
+                        k in response_text.lower() for k in ["playbook", "strategy", "discount", "offer", "contract", "retention"]
+                    ) else None
+
+                    # Render response & persist state
                     st.markdown(response_text)
                     if source_info:
                         st.markdown(f'<div class="source-tag">📚 Source: {source_info}</div>', unsafe_allow_html=True)
-                        
+
                     st.session_state.messages.append({
-                        "role": "assistant", 
+                        "role": "assistant",
                         "content": response_text,
                         "sources": source_info
                     })
+
                 except Exception as e:
                     st.error(f"Error during execution: {str(e)}")

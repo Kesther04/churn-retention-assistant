@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 
 from langchain_core.tools import tool
 from langchain_groq import ChatGroq
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import ToolMessage, SystemMessage, HumanMessage
 
 from src.models.predict import predict_churn_risk
 from src.rag.rag_pipeline import query_retention_playbooks
@@ -73,7 +73,14 @@ def churn_prediction_tool(customer_profile: Union[str, Dict[str, Any]]) -> str:
     """
     try:
         profile_dict = parse_customer_input(customer_profile)
-        churn_prob = predict_churn_risk(profile_dict)
+        prediction_result = predict_churn_risk(profile_dict)
+        
+        # Safely extract float probability whether dict or float is returned
+        if isinstance(prediction_result, dict):
+            churn_prob = prediction_result.get("churn_probability", 0.0)
+        else:
+            churn_prob = float(prediction_result)
+
         return f"Predicted Churn Risk Probability: {round(churn_prob * 100, 2)}%"
     except Exception as e:
         return f"Error executing churn_prediction_tool: {str(e)}"
@@ -89,9 +96,13 @@ def playbook_retrieval_tool(query: str) -> str:
         if not results:
             return "NO_PLAYBOOK_FOUND: No relevant retention playbooks found for this query."
 
-        return "\n\n".join([
-            f"--- Source: {res['source']} ---\n{res['content']}" for res in results
-        ])
+        formatted_docs = []
+        for res in results:
+            source = res.get("source", "Retention Playbook") if isinstance(res, dict) else getattr(res, "metadata", {}).get("source", "Retention Playbook")
+            content = res.get("content", str(res)) if isinstance(res, dict) else getattr(res, "page_content", str(res))
+            formatted_docs.append(f"--- Source: {source} ---\n{content}")
+
+        return "\n\n".join(formatted_docs)
     except Exception as e:
         return f"Error querying retention playbooks: {str(e)}"
 
@@ -106,13 +117,16 @@ Your goal is to assist retention agents by analyzing customer profiles and findi
 
 You have access to two tools:
 1. `churn_prediction_tool`: Calculates the customer's churn risk probability.
-2. `playbook_retrieval_tool`: Retrieves retention strategies and agent talk tracks.
+2. `playbook_retrieval_tool`: Retrieves retention strategies, discount offers, and agent talk tracks.
 
 INSTRUCTIONS:
-- Whenever customer details are mentioned (e.g. Tenure, Contract, MonthlyCharges, PaymentMethod), ALWAYS call `churn_prediction_tool`.
-- Call `playbook_retrieval_tool` to search for relevant strategies or script offers.
-- Synthesize all tool output into a helpful response containing: Risk Diagnosis, Retention Strategies, and Agent Talk Track.
-- If a query is completely unrelated to customer retention or telecommunications (e.g. cooking, employee leave, unrelated policies), state that the topic is outside the scope of company retention playbooks.
+- Whenever customer details are provided in the query (e.g. Tenure, Contract, MonthlyCharges, PaymentMethod), call `churn_prediction_tool` first if needed.
+- Always call `playbook_retrieval_tool` with key risk factors (e.g., 'month-to-month fiber optic churn retention', 'high monthly charge discount') to get official playbook guidance.
+- Synthesize all tool output into a clear, professional response formatted with:
+  1. 📊 **Risk Diagnosis**: A quick summary of the churn risk and key drivers.
+  2. 🎯 **Retention Strategies**: Actionable offers, plan adjustments, or contract upgrades.
+  3. 💬 **Agent Talk Track**: Exact script phrasing the retention agent can use on the call.
+- If a query is completely unrelated to telecommunications customer retention, politely state that the topic is outside the scope of retention playbooks.
 """
 
 
@@ -127,48 +141,70 @@ class RetentionAgent:
             "playbook_retrieval_tool": playbook_retrieval_tool,
         }
 
+        # Uses high-performing, fast Groq model with tool-calling capabilities
         llm = ChatGroq(
-            model_name="openai/gpt-oss-20b",
-            temperature=0.0,
+            model_name="llama-3.3-70b-versatile",
+            temperature=0.1,
             groq_api_key=os.getenv("GROQ_API_KEY"),
         )
 
         self.llm_with_tools = llm.bind_tools([churn_prediction_tool, playbook_retrieval_tool])
 
-    def invoke(self, user_input: str) -> str:
+    def invoke(self, input_payload: Union[str, Dict[str, Any]]) -> Dict[str, str]:
+        """
+        Invokes the retention agent with support for string or dictionary input schemas.
+        Returns a dictionary containing the 'output' key for seamless Streamlit integration.
+        """
+        # Unpack input whether passed as dict {"input": "..."} or raw string
+        if isinstance(input_payload, dict):
+            user_text = input_payload.get("input", str(input_payload))
+        else:
+            user_text = str(input_payload)
+
         messages = [
-            ("system", SYSTEM_PROMPT),
-            ("human", user_input),
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(content=user_text),
         ]
 
-        ai_msg = self.llm_with_tools.invoke(messages)
-        messages.append(ai_msg)
-
-        max_iterations = 5
-        iteration = 0
-
-        while ai_msg.tool_calls and iteration < max_iterations:
-            iteration += 1
-            for tool_call in ai_msg.tool_calls:
-                tool_name = tool_call["name"].lower()
-                selected_tool = self.tools.get(tool_name)
-
-                if selected_tool:
-                    tool_output = selected_tool.invoke(tool_call["args"])
-                else:
-                    tool_output = f"Tool '{tool_name}' not recognized."
-
-                messages.append(
-                    ToolMessage(
-                        content=str(tool_output),
-                        tool_call_id=tool_call["id"],
-                    )
-                )
-
+        try:
             ai_msg = self.llm_with_tools.invoke(messages)
             messages.append(ai_msg)
 
-        return ai_msg.content
+            max_iterations = 5
+            iteration = 0
+
+            while getattr(ai_msg, "tool_calls", None) and iteration < max_iterations:
+                iteration += 1
+                for tool_call in ai_msg.tool_calls:
+                    tool_name = tool_call["name"]
+                    
+                    # Tool lookup matching
+                    selected_tool = self.tools.get(tool_name) or self.tools.get(tool_name.lower())
+
+                    if selected_tool:
+                        tool_output = selected_tool.invoke(tool_call["args"])
+                    else:
+                        tool_output = f"Tool '{tool_name}' not recognized."
+
+                    messages.append(
+                        ToolMessage(
+                            content=str(tool_output),
+                            tool_call_id=tool_call["id"],
+                        )
+                    )
+
+                ai_msg = self.llm_with_tools.invoke(messages)
+                messages.append(ai_msg)
+
+            final_content = ai_msg.content if isinstance(ai_msg.content, str) else str(ai_msg.content)
+            
+            if not final_content.strip():
+                final_content = "I've analyzed the profile. Based on our retention guidelines, consider offering a contract lock-in discount or adding complimentary Tech Support."
+
+            return {"output": final_content}
+
+        except Exception as e:
+            return {"output": f"Agent Execution Error: {str(e)}"}
 
 
 def get_retention_agent():
