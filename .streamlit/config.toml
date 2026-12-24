@@ -1,0 +1,43 @@
+[server]
+# The app has no login and spends your Groq quota, so only this machine can reach it.
+# To deploy behind authentication, set STREAMLIT_SERVER_ADDRESS=0.0.0.0.
+address = "localhost"
+enableXsrfProtection = true
+enableCORS = true
+enableStaticServing = true
+maxUploadSize = 1
+
+[client]
+showErrorDetails = "none"
+toolbarMode = "viewer"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+font = "'Plus Jakarta Sans', sans-serif"
+baseRadius = "0.75rem"
+
+[[theme.fontFaces]]
+family = "Plus Jakarta Sans"
+url = "app/static/plus-jakarta-sans-normal.woff2"
+weight = "400 800"
+style = "normal"
+
+[[theme.fontFaces]]
+family = "Plus Jakarta Sans"
+url = "app/static/plus-jakarta-sans-italic.woff2"
+weight = "400 800"
+style = "italic"
+
+[theme.light]
+primaryColor = "#7C3AED"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#FAF7FF"
+textColor = "#0F172A"
+
+[theme.dark]
+primaryColor = "#8B5CF6"
+backgroundColor = "#0B0A14"
+secondaryBackgroundColor = "#161325"
+textColor = "#F1F5F9"

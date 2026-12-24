@@ -1,7 +1,12 @@
-from pathlib import Path
+"""Churn prediction: input validation, scoring and per-customer risk drivers."""
+
+import math
 import warnings
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
 import joblib
-import numpy as np
 import pandas as pd
 from sklearn.exceptions import InconsistentVersionWarning
 
@@ -34,77 +39,149 @@ DEFAULT_CUSTOMER_FEATURES = {
     "TotalCharges": 70.0,
 }
 
+# Accepted ranges. Values outside them are rejected rather than extrapolated.
+NUMERIC_BOUNDS = {
+    "tenure": (0, 120),
+    "MonthlyCharges": (0, 300),
+    "TotalCharges": (0, 36_000),
+}
 
-def _deep_unwrap(val):
-    """Recursively extracts scalar primitives out of nested dicts or lists."""
-    while isinstance(val, (dict, list, tuple)):
-        if isinstance(val, dict):
-            if not val:
-                return None
-            val = next(iter(val.values()))
-        elif isinstance(val, (list, tuple)):
-            if not val:
-                return None
-            val = val[0]
-    return val
+INTERNET_ADDONS = (
+    "OnlineSecurity",
+    "OnlineBackup",
+    "DeviceProtection",
+    "TechSupport",
+    "StreamingTV",
+    "StreamingMovies",
+)
+NO_INTERNET = "No internet service"
 
+# Averages in the training data, used as the reference point for risk drivers.
+AVERAGE_TENURE = 32
+AVERAGE_MONTHLY_CHARGES = 65.0
 
-def _extract_numeric(val, default: float = 0.0) -> float:
-    """Safely coerces unpacked values to float."""
-    unwrapped = _deep_unwrap(val)
-    try:
-        if unwrapped is None:
-            return float(default)
-        return float(unwrapped)
-    except (ValueError, TypeError):
-        return float(default)
+_CANONICAL_KEYS = {key.lower(): key for key in DEFAULT_CUSTOMER_FEATURES}
 
 
-def load_artifacts():
+@lru_cache(maxsize=1)
+def load_artifacts() -> Tuple[Any, Any]:
+    """Loads the preprocessor and model once per process.
+
+    joblib files can run code when loaded, so only ever load these fixed paths.
+    """
     if not PREPROCESSOR_PATH.exists() or not MODEL_PATH.exists():
         raise FileNotFoundError(
-            f"Artifacts not found in {MODEL_DIR}. Please run training first."
+            "Model artifacts not found. Run notebooks/02_model_training.ipynb first."
         )
+    return joblib.load(PREPROCESSOR_PATH), joblib.load(MODEL_PATH)
 
-    preprocessor = joblib.load(PREPROCESSOR_PATH)
-    model = joblib.load(MODEL_PATH)
-    return preprocessor, model
+
+@lru_cache(maxsize=1)
+def _allowed_categories() -> Dict[str, Tuple[Any, ...]]:
+    preprocessor, _ = load_artifacts()
+    columns = next(cols for name, _, cols in preprocessor.transformers_ if name == "cat")
+    encoder = preprocessor.named_transformers_["cat"]
+    return {col: tuple(cats) for col, cats in zip(columns, encoder.categories_)}
+
+
+def _to_number(name: str, value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number.") from None
+    low, high = NUMERIC_BOUNDS[name]
+    if not math.isfinite(number) or not low <= number <= high:
+        raise ValueError(f"{name} must be between {low} and {high}.")
+    return number
+
+
+def _normalise(customer_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Validates input and fills in every feature the model expects."""
+    if not isinstance(customer_data, dict):
+        raise ValueError("Customer data must be a dictionary.")
+
+    # Match keys case-insensitively so "Tenure" is not silently ignored.
+    provided = {}
+    for key, value in customer_data.items():
+        canonical = _CANONICAL_KEYS.get(str(key).lower())
+        if canonical and value is not None:
+            provided[canonical] = value
+
+    row = {**DEFAULT_CUSTOMER_FEATURES, **provided}
+    row["tenure"] = _to_number("tenure", row["tenure"])
+    row["MonthlyCharges"] = _to_number("MonthlyCharges", row["MonthlyCharges"])
+    row["TotalCharges"] = _to_number(
+        "TotalCharges",
+        provided.get("TotalCharges", row["tenure"] * row["MonthlyCharges"]),
+    )
+
+    # Keep add-ons consistent with the internet service, as in the training data.
+    for addon in INTERNET_ADDONS:
+        if row["InternetService"] == "No":
+            row[addon] = NO_INTERNET
+        elif row[addon] == NO_INTERNET:
+            row[addon] = "No"
+
+    for name, allowed in _allowed_categories().items():
+        if row[name] not in allowed:
+            options = ", ".join(str(option) for option in allowed)
+            raise ValueError(f"{name} must be one of: {options}.")
+    return row
+
+
+def _counterfactuals(row: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
+    """Lists (driver label, changes to the row) pairs to compare against."""
+    options: List[Tuple[str, Dict[str, Any]]] = []
+
+    if row["Contract"] != "Two year":
+        options.append((f"{row['Contract']} contract", {"Contract": "Two year"}))
+    if row["tenure"] < AVERAGE_TENURE:
+        options.append((
+            f"Short tenure ({int(row['tenure'])} mo)",
+            {
+                "tenure": AVERAGE_TENURE,
+                "TotalCharges": AVERAGE_TENURE * row["MonthlyCharges"],
+            },
+        ))
+    if row["MonthlyCharges"] > AVERAGE_MONTHLY_CHARGES:
+        options.append((
+            f"High monthly charge (${row['MonthlyCharges']:.2f})",
+            {
+                "MonthlyCharges": AVERAGE_MONTHLY_CHARGES,
+                "TotalCharges": row["tenure"] * AVERAGE_MONTHLY_CHARGES,
+            },
+        ))
+    if row["InternetService"] == "Fiber optic":
+        options.append(("Fiber optic service", {"InternetService": "DSL"}))
+    if row["PaymentMethod"] in ("Electronic check", "Mailed check"):
+        options.append((
+            f"{row['PaymentMethod']} payment",
+            {"PaymentMethod": "Credit card (automatic)"},
+        ))
+    if row["OnlineSecurity"] == "No":
+        options.append(("No online security", {"OnlineSecurity": "Yes"}))
+    if row["TechSupport"] == "No":
+        options.append(("No tech support", {"TechSupport": "Yes"}))
+    return options
 
 
 def predict_churn_risk(customer_data: dict) -> dict:
-    """Predicts churn probability and top risk factors for a single customer."""
+    """Predicts churn probability and the drivers behind it for one customer.
+
+    Each entry in ``risk_drivers`` has an ``impact``: how far the predicted
+    probability would fall if that one attribute were at its lower-risk
+    reference value. Drivers come from the model, so they can differ from intuition.
+
+    Raises ValueError when an input is invalid.
+    """
     preprocessor, model = load_artifacts()
+    row = _normalise(customer_data)
+    counterfactuals = _counterfactuals(row)
 
-    # 1. Flatten all nested values from incoming dict
-    cleaned_input = {}
-    if isinstance(customer_data, dict):
-        for k, v in customer_data.items():
-            cleaned_input[k] = _deep_unwrap(v)
-
-    # 2. Populate complete dataset schema
-    full_customer_data = DEFAULT_CUSTOMER_FEATURES.copy()
-    full_customer_data.update({k: v for k, v in cleaned_input.items() if v is not None})
-
-    # 3. Clean numeric values
-    tenure_val = _extract_numeric(full_customer_data.get("tenure"), default=1.0)
-    monthly_val = _extract_numeric(full_customer_data.get("MonthlyCharges"), default=70.0)
-
-    # Calculate TotalCharges cleanly without type errors
-    raw_total = cleaned_input.get("TotalCharges")
-    if raw_total is not None:
-        total_val = _extract_numeric(raw_total, default=tenure_val * monthly_val)
-    else:
-        total_val = tenure_val * monthly_val
-
-    full_customer_data["tenure"] = tenure_val
-    full_customer_data["MonthlyCharges"] = monthly_val
-    full_customer_data["TotalCharges"] = total_val
-    full_customer_data["SeniorCitizen"] = int(_extract_numeric(full_customer_data.get("SeniorCitizen"), default=0))
-
-    # 4. Predict
-    df_customer = pd.DataFrame([full_customer_data])
-    X_transformed = preprocessor.transform(df_customer)
-    churn_prob = float(model.predict_proba(X_transformed)[0][1])
+    # Score the customer and every counterfactual in one batch.
+    frame = pd.DataFrame([row] + [{**row, **changes} for _, changes in counterfactuals])
+    probabilities = model.predict_proba(preprocessor.transform(frame))[:, 1]
+    churn_prob = float(probabilities[0])
 
     if churn_prob < 0.30:
         risk_level = "Low"
@@ -113,43 +190,20 @@ def predict_churn_risk(customer_data: dict) -> dict:
     else:
         risk_level = "High"
 
-    # 5. Extract top risk factors
-    risk_factors = []
-    if full_customer_data.get("Contract") == "Month-to-month":
-        risk_factors.append("Month-to-month contract (High churn volatility)")
-
-    if tenure_val <= 12:
-        risk_factors.append(f"Low tenure ({int(tenure_val)} months - Early lifecycle)")
-
-    if full_customer_data.get("InternetService") == "Fiber optic":
-        risk_factors.append("Fiber optic service (Statistically higher churn rate)")
-
-    if full_customer_data.get("PaymentMethod") == "Electronic check":
-        risk_factors.append("Electronic check payment method")
-
-    if (
-        full_customer_data.get("OnlineSecurity") == "No"
-        and full_customer_data.get("InternetService") != "No"
-    ):
-        risk_factors.append("Missing Online Security add-on")
-
-    if (
-        full_customer_data.get("TechSupport") == "No"
-        and full_customer_data.get("InternetService") != "No"
-    ):
-        risk_factors.append("Missing Tech Support add-on")
-
-    if monthly_val > 70:
-        risk_factors.append(f"High monthly charges (${monthly_val:.2f}/mo)")
-
-    top_risk_factors = (
-        risk_factors[:3]
-        if risk_factors
-        else ["No major high-risk indicators detected."]
+    drivers = [
+        {"factor": label, "impact": round(churn_prob - float(prob), 4)}
+        for (label, _), prob in zip(counterfactuals, probabilities[1:])
+    ]
+    drivers = sorted(
+        (d for d in drivers if d["impact"] >= 0.005),
+        key=lambda d: d["impact"],
+        reverse=True,
     )
 
     return {
         "churn_probability": round(churn_prob, 4),
         "risk_level": risk_level,
-        "top_risk_factors": top_risk_factors,
+        "risk_drivers": drivers,
+        "top_risk_factors": [d["factor"] for d in drivers[:3]]
+        or ["No major high-risk indicators detected."],
     }

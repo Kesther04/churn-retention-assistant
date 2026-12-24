@@ -89,6 +89,10 @@ Copy `.env.example` to `.env` and add your API key there. Never commit your `.en
 streamlit run app/main.py
 ```
 
+The first run downloads a small embedding model (about 65 MB) and indexes the playbooks. The index is rebuilt automatically when a playbook changes.
+
+The app has no login, so it only accepts connections from your own machine. To deploy it, put it behind authentication and set `STREAMLIT_SERVER_ADDRESS=0.0.0.0`.
+
 ## Example Questions to Try
 
 1. "Why is this customer at risk of churning?"

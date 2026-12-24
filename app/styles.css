@@ -1,0 +1,118 @@
+/* light-dark() follows Streamlit's active theme through its color-scheme. */
+.stApp {
+    --ink: light-dark(#0F172A, #F1F5F9);
+    --muted: light-dark(#475569, #A9B0C3);
+    --accent: light-dark(#7C3AED, #A78BFA);
+    --surface: light-dark(#FFFFFF, #161325);
+    --tint: light-dark(#F5F0FF, #1B1630);
+    --line: light-dark(#E9D5FF, #352B57);
+    --chip-shadow: 0 6px 20px light-dark(rgba(124, 58, 237, .12), rgba(0, 0, 0, .4));
+    background:
+        radial-gradient(60rem 34rem at 50% -8rem, light-dark(#E9DDFF, #2A1B55), transparent 72%),
+        light-dark(#FFFFFF, #0B0A14);
+}
+.stApp [data-testid="stHeader"] { background: transparent; }
+.stApp .block-container { max-width: 1180px; padding: 1.25rem 1.5rem 4rem; }
+
+/* Navigation */
+.nav { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.nav-brand { display: flex; align-items: center; gap: .6rem; font-weight: 700; font-size: 1.1rem; color: var(--ink); }
+.nav-brand svg { width: 26px; height: 26px; }
+.nav-links { display: flex; align-items: center; gap: 1.75rem; }
+.stApp .nav a { color: var(--muted); font-size: .92rem; text-decoration: none; }
+.stApp .nav a:hover { color: var(--accent); }
+.stApp .nav a.nav-cta {
+    background: #7C3AED; color: #FFFFFF; font-weight: 700;
+    padding: .6rem 1.15rem; border-radius: 999px;
+}
+.stApp .nav a.nav-cta:hover { background: #6D28D9; color: #FFFFFF; }
+
+/* Hero */
+.hero { position: relative; text-align: center; padding: 2.5rem 0 2rem; }
+.pill {
+    display: inline-flex; align-items: center; gap: .5rem;
+    padding: .4rem .95rem; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--tint); color: var(--accent);
+    font-size: .78rem; font-weight: 600; letter-spacing: .03em;
+}
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+.dot.green { background: #34D399; }
+.hero-title {
+    margin: 1.5rem auto 1.25rem; max-width: 820px; color: var(--ink);
+    font-size: clamp(2.4rem, 6vw, 4.6rem); font-weight: 600;
+    line-height: 1.06; letter-spacing: -.045em; text-wrap: balance;
+}
+.hero-title em { display: block; color: var(--accent); font-weight: 500; }
+.hero-text { max-width: 610px; margin: 0 auto; color: var(--muted); font-size: 1.1rem; line-height: 1.65; }
+.chip {
+    position: absolute; display: inline-flex; align-items: center; gap: .5rem;
+    padding: .55rem .95rem; border-radius: 999px; white-space: nowrap;
+    background: var(--surface); border: 1px solid var(--line); box-shadow: var(--chip-shadow);
+    color: var(--muted); font-size: .82rem;
+}
+.chip b { color: var(--ink); font-weight: 600; }
+.chip-left { left: 0; top: 62%; }
+.chip-right { right: 0; top: 47%; }
+
+/* Cards */
+.stApp [class*="_card"] [data-testid="stMarkdownContainer"]:has(> div) { margin-bottom: 0; }
+.st-key-profile_card, .st-key-risk_card, .st-key-chat_card { border-radius: 28px; padding: 2rem; }
+.st-key-profile_card { background: var(--tint); border: 1px solid var(--line); }
+.st-key-risk_card { background: #140F26; border: 1px solid #2C2349; }
+.st-key-chat_card { background: var(--surface); border: 1px solid var(--line); box-shadow: var(--chip-shadow); margin-top: 1rem; }
+.st-key-profile_card [data-testid="stForm"] { border: 0; padding: 0; }
+.eyebrow { color: var(--accent); font-size: .76rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+.card-title { margin: .5rem 0 .4rem; color: var(--ink); font-size: 1.75rem; font-weight: 600; line-height: 1.2; letter-spacing: -.025em; }
+.card-title em { font-weight: 400; }
+.card-text { color: var(--muted); font-size: .95rem; line-height: 1.6; }
+
+/* The risk card stays dark in both themes, like the dark card in the reference. */
+.st-key-risk_card { --ink: #FFFFFF; --muted: #B4AECB; --accent: #B79CFF; --line: #352B57; }
+.score { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-top: 1.5rem; }
+.score-value { color: #FFFFFF; font-size: 4.25rem; font-weight: 600; line-height: 1; letter-spacing: -.05em; }
+.badge { padding: .4rem .85rem; border-radius: 999px; font-size: .76rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.badge.high { background: #4C1526; color: #FDA4AF; }
+.badge.medium { background: #453010; color: #FCD34D; }
+.badge.low { background: #0F3B2E; color: #6EE7B7; }
+.track { height: 8px; border-radius: 999px; background: #2C2349; overflow: hidden; }
+.track span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #7C3AED, #A78BFA); }
+.score + .track { margin: 1.1rem 0 1.5rem; }
+.panel { border: 1px solid var(--line); border-radius: 18px; background: #1C1633; padding: 1.15rem 1.25rem; }
+.panel-label { color: var(--muted); font-size: .72rem; letter-spacing: .1em; text-transform: uppercase; }
+.driver { margin-top: .95rem; }
+.driver-row { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: .4rem; color: #FFFFFF; font-size: .9rem; }
+.driver-row span:last-child { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.driver .track { height: 6px; }
+.panel-note { margin-top: 1.1rem; color: var(--muted); font-size: .78rem; line-height: 1.5; }
+
+/* Chat */
+.context { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .5rem; }
+.tag { padding: .32rem .75rem; border-radius: 999px; background: var(--tint); border: 1px solid var(--line); color: var(--ink); font-size: .8rem; }
+.sources { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; color: var(--muted); font-size: .8rem; }
+
+.st-key-chat_card [data-testid="stChatMessage"] { background: transparent; padding-left: 0; padding-right: 0; }
+.st-key-chat_card [data-testid="stChatMessage"] > div:first-child { background: #7C3AED; color: #FFFFFF; }
+.st-key-chat_card [data-testid="stChatMessage"] > div:first-child * { color: #FFFFFF; }
+
+/* Buttons */
+.stApp [data-testid="stFormSubmitButton"] button {
+    background: #7C3AED; color: #FFFFFF; border: 0; border-radius: 999px; min-height: 2.9rem;
+    transition: background .15s ease;
+}
+.stApp [data-testid="stFormSubmitButton"] button p { font-weight: 700; }
+.stApp [data-testid="stFormSubmitButton"] button:hover { background: #6D28D9; }
+.stApp .stButton button { border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.stApp .stButton button:hover { border-color: var(--accent); color: var(--accent); }
+.stApp button:focus-visible, .stApp .nav a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+@media (max-width: 1100px) { .chip { position: static; margin: 1.25rem .25rem 0; } }
+@media (max-width: 640px) {
+    .stApp .nav { padding-right: 2rem; }
+    .nav-links a:not(.nav-cta) { display: none; }
+    .stApp .nav a.nav-cta { white-space: nowrap; padding: .5rem .9rem; font-size: .82rem; }
+    .nav-brand { font-size: .95rem; white-space: nowrap; }
+    .stApp .block-container { padding-left: 1rem; padding-right: 1rem; }
+    .st-key-profile_card, .st-key-risk_card, .st-key-chat_card { padding: 1.25rem; border-radius: 22px; }
+    .hero { padding-top: 1.5rem; }
+}
+@media (prefers-reduced-motion: reduce) { .stApp * { transition: none !important; } }

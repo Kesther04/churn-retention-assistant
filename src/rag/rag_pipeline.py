@@ -1,57 +1,79 @@
-import os
-from pathlib import Path
-from typing import Dict, List, Union
-from dotenv import load_dotenv
+"""Playbook retrieval: chunking, embedding and similarity search."""
 
-from langchain_community.document_loaders import DirectoryLoader, TextLoader
+import hashlib
+import os
+from functools import lru_cache
+from pathlib import Path
+from threading import Lock
+from typing import Dict, List, Union
+
+from chromadb.config import Settings
+from dotenv import load_dotenv
 from langchain_chroma import Chroma
 from langchain_community.embeddings import FastEmbedEmbeddings
 from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_groq import ChatGroq
-from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 load_dotenv()
 
-PLAYBOOKS_DIR = Path(__file__).resolve().parents[2] / "playbooks"
-CHROMA_DB_DIR = Path(__file__).resolve().parents[2] / "chroma_db"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PLAYBOOKS_DIR = PROJECT_ROOT / "playbooks"
+CHROMA_DB_DIR = PROJECT_ROOT / "chroma_db"
+# Kept in the project: the library default is /tmp, which is cleared on reboot
+# and forces the model to be downloaded again.
+EMBEDDING_CACHE_DIR = PROJECT_ROOT / ".cache" / "fastembed"
+EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+# Bump when chunking or embedding settings change, so the index is rebuilt.
+INDEX_VERSION = "3"
+
+_vectorstore_lock = Lock()
+_vectorstores: Dict[tuple, Chroma] = {}
 
 
-def get_embedding_function():
-    """Fast, local ONNX embeddings without PyTorch or heavy dependencies."""
-    return FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5")
+@lru_cache(maxsize=1)
+def get_embedding_function() -> FastEmbedEmbeddings:
+    """Fast, local ONNX embeddings, loaded once per process."""
+    return FastEmbedEmbeddings(
+        model_name=EMBEDDING_MODEL, cache_dir=str(EMBEDDING_CACHE_DIR)
+    )
+
+
+def _playbook_files(playbooks_dir: Union[str, Path]) -> List[Path]:
+    path = Path(playbooks_dir)
+    files = sorted(path.glob("**/*.md"))
+    if not files:
+        raise FileNotFoundError(f"No playbooks found in: {path}")
+    return files
 
 
 def load_and_chunk_playbooks(playbooks_dir: Union[str, Path] = PLAYBOOKS_DIR) -> List[Document]:
-    playbooks_path = Path(playbooks_dir)
-    if not playbooks_path.exists():
-        raise FileNotFoundError(f"Playbooks directory not found at: {playbooks_path}")
+    """Splits playbooks into chunks large enough to keep a short playbook whole.
 
-    loader = DirectoryLoader(
-        str(playbooks_path),
-        glob="**/*.md",
-        loader_cls=TextLoader,
-        loader_kwargs={"encoding": "utf-8"},
+    Separating a playbook's risk context from its action plan lets the agent see one
+    without the other, which leads it to make up the missing offers.
+    """
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=1500, chunk_overlap=150, separators=["\n## ", "\n\n", "\n", " ", ""]
     )
-    docs = loader.load()
+    chunks: List[Document] = []
+    for file in _playbook_files(playbooks_dir):
+        text = file.read_text(encoding="utf-8").strip()
+        title = text.splitlines()[0] if text else ""
+        for part in splitter.split_text(text):
+            # Repeat the title in every chunk so each one is findable by topic.
+            content = part if part.startswith(title) else f"{title}\n{part}"
+            chunks.append(Document(page_content=content, metadata={"source": file.name}))
+    return chunks
 
-    headers_to_split_on = [("#", "Header 1"), ("##", "Header 2"), ("###", "Header 3")]
-    markdown_splitter = MarkdownHeaderTextSplitter(
-        headers_to_split_on=headers_to_split_on, strip_headers=False
-    )
 
-    all_chunks: List[Document] = []
-    for doc in docs:
-        header_splits = markdown_splitter.split_text(doc.page_content)
-        source_filename = Path(doc.metadata.get("source", "")).name
-        for split in header_splits:
-            split.metadata["source"] = source_filename
-            all_chunks.append(split)
-
-    text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=500, chunk_overlap=50, separators=["\n\n", "\n", " ", ""]
-    )
-    return text_splitter.split_documents(all_chunks)
+def _collection_name(playbooks_dir: Union[str, Path]) -> str:
+    """Names the collection after the playbook contents, so edits trigger a re-index."""
+    digest = hashlib.sha256(f"{INDEX_VERSION}:{EMBEDDING_MODEL}".encode())
+    for file in _playbook_files(playbooks_dir):
+        digest.update(file.name.encode() + b"\0" + file.read_bytes() + b"\0")
+    return f"playbooks-{digest.hexdigest()[:16]}"
 
 
 def build_or_load_vectorstore(
@@ -59,32 +81,44 @@ def build_or_load_vectorstore(
     persist_dir: Union[str, Path] = CHROMA_DB_DIR,
     force_rebuild: bool = False,
 ) -> Chroma:
-    embeddings = get_embedding_function()
-    persist_path = Path(persist_dir)
+    """Returns the playbook index, building it if it is missing, incomplete or outdated."""
+    name = _collection_name(playbooks_dir)
+    key = (str(persist_dir), name)
 
-    if persist_path.exists() and any(persist_path.iterdir()) and not force_rebuild:
-        return Chroma(persist_directory=str(persist_path), embedding_function=embeddings)
+    with _vectorstore_lock:
+        if key in _vectorstores and not force_rebuild:
+            return _vectorstores[key]
 
-    chunks = load_and_chunk_playbooks(playbooks_dir)
-    return Chroma.from_documents(
-        documents=chunks, embedding=embeddings, persist_directory=str(persist_path)
-    )
+        store = Chroma(
+            collection_name=name,
+            persist_directory=str(persist_dir),
+            embedding_function=get_embedding_function(),
+            client_settings=Settings(
+                anonymized_telemetry=False,
+                is_persistent=True,
+                persist_directory=str(persist_dir),
+            ),
+        )
+        chunks = load_and_chunk_playbooks(playbooks_dir)
+        if force_rebuild or len(store.get(include=[])["ids"]) != len(chunks):
+            # Fixed ids make this an upsert, so repeating it never adds duplicates.
+            store.add_documents(chunks, ids=[f"chunk-{i}" for i in range(len(chunks))])
+
+        _vectorstores[key] = store
+        return store
 
 
 def query_retention_playbooks(
     query: str, k: int = 3, persist_dir: Union[str, Path] = CHROMA_DB_DIR
-) -> List[Dict[str, Union[str, Dict]]]:
+) -> List[Dict[str, Union[str, int]]]:
     vectorstore = build_or_load_vectorstore(persist_dir=persist_dir)
-    retriever = vectorstore.as_retriever(search_type="similarity", search_kwargs={"k": k})
-    relevant_docs = retriever.invoke(query)
-
     return [
         {
             "rank": idx,
             "content": doc.page_content,
             "source": doc.metadata.get("source", "Unknown Playbook"),
         }
-        for idx, doc in enumerate(relevant_docs, 1)
+        for idx, doc in enumerate(vectorstore.similarity_search(query, k=k), 1)
     ]
 
 
@@ -103,6 +137,8 @@ def generate_retention_strategy(customer_profile: dict, churn_probability: float
     llm = ChatGroq(
         model_name="openai/gpt-oss-20b",
         temperature=0.2,
+        timeout=30,
+        max_retries=2,
         groq_api_key=os.getenv("GROQ_API_KEY"),
     )
 
