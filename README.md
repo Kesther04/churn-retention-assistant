@@ -52,7 +52,7 @@ The Telco Customer Churn dataset from Kaggle. It contains customer records with 
 * notebooks: exploration and model training
 * src: prediction function, RAG pipeline, and agent
 * playbooks: retention playbook documents
-* app: Streamlit interface
+* app: Streamlit interface (main.py routes between the landing page and the dashboard in app/views)
 * requirements.txt: project dependencies
 * .env.example: template for environment variables
 * README.md: this file

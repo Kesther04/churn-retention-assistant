@@ -165,6 +165,14 @@ def _counterfactuals(row: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
     return options
 
 
+def risk_level(probability: float) -> str:
+    if probability < 0.30:
+        return "Low"
+    if probability < 0.60:
+        return "Medium"
+    return "High"
+
+
 def predict_churn_risk(customer_data: dict) -> dict:
     """Predicts churn probability and the drivers behind it for one customer.
 
@@ -183,13 +191,6 @@ def predict_churn_risk(customer_data: dict) -> dict:
     probabilities = model.predict_proba(preprocessor.transform(frame))[:, 1]
     churn_prob = float(probabilities[0])
 
-    if churn_prob < 0.30:
-        risk_level = "Low"
-    elif churn_prob < 0.60:
-        risk_level = "Medium"
-    else:
-        risk_level = "High"
-
     drivers = [
         {"factor": label, "impact": round(churn_prob - float(prob), 4)}
         for (label, _), prob in zip(counterfactuals, probabilities[1:])
@@ -202,7 +203,7 @@ def predict_churn_risk(customer_data: dict) -> dict:
 
     return {
         "churn_probability": round(churn_prob, 4),
-        "risk_level": risk_level,
+        "risk_level": risk_level(churn_prob),
         "risk_drivers": drivers,
         "top_risk_factors": [d["factor"] for d in drivers[:3]]
         or ["No major high-risk indicators detected."],
