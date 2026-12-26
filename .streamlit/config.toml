@@ -1,7 +1,6 @@
 [server]
 # The app has no login and spends your Groq quota, so only this machine can reach it.
 # To deploy behind authentication, set STREAMLIT_SERVER_ADDRESS=0.0.0.0.
-address = "localhost"
 enableXsrfProtection = true
 enableCORS = true
 enableStaticServing = true
